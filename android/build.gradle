@@ -43,7 +43,11 @@ android {
     dependencies {
         implementation(name: 'lepu-blepro-1.3.0', ext: 'aar')
         implementation 'no.nordicsemi.android:ble:2.10.0'
-        implementation 'io.github.jeremyliao:live-event-bus-x:1.8.0'
+        // LiveEventBus is bundled as patched source under
+        // src/main/java/com/jeremyliao/liveeventbus (adds RECEIVER_EXPORTED for
+        // Android 14+). Do NOT re-enable the maven artifact or it will conflict
+        // (duplicate class) and reintroduce the registerReceiver crash.
+        // implementation 'io.github.jeremyliao:live-event-bus-x:1.8.0'
         implementation 'io.getstream:stream-log-android:1.1.4'
         implementation 'io.getstream:stream-log-android-file:1.1.4'
         implementation 'commons-io:commons-io:2.14.0'

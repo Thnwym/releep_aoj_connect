@@ -1,3 +1,8 @@
+## 0.0.2
+
+* Fix crash on Android 14+ (`registerReceiver` requires `RECEIVER_EXPORTED`/`RECEIVER_NOT_EXPORTED`).
+* Bundle a patched LiveEventBus source instead of the `io.github.jeremyliao:live-event-bus-x` maven artifact.
+
 ## 0.0.1
 
 * Initial release of `releep_aoj_connect`.
