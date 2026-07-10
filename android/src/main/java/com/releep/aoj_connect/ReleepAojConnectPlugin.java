@@ -1,4 +1,4 @@
-package com.example.releep_aoj_connect;
+package com.releep.aoj_connect;
 
 import androidx.annotation.NonNull;
 

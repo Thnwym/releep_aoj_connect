@@ -1,4 +1,4 @@
-## 0.0.1+1
+## 0.0.1
 
 * Initial release of `releep_aoj_connect`.
 * Support scanning for Viatom/Lepu AOJ-20A devices.

@@ -1,0 +1,22 @@
+# Everything from .gitignore
+*.class
+*.log
+*.pyc
+*.swp
+.DS_Store
+.atom/
+.buildlog/
+.history
+.svn/
+migrate_working_dir/
+*.iml
+*.ipr
+*.iws
+.idea/
+/pubspec.lock
+**/doc/api/
+.dart_tool/
+build/
+
+# Temporary AAR extraction artifacts — not part of the package
+lepu_extract_tmp/
