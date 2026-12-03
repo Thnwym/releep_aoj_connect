@@ -34,6 +34,19 @@ This plugin requires several permissions to work on Android. Add the following t
 <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
 ```
 
+### iOS Permissions
+
+Add the following keys to your `ios/Runner/Info.plist`:
+
+```xml
+<key>NSBluetoothAlwaysUsageDescription</key>
+<string>This app uses Bluetooth to connect to AOJ-20A thermometer devices.</string>
+<key>NSBluetoothPeripheralUsageDescription</key>
+<string>This app uses Bluetooth to connect to AOJ-20A thermometer devices.</string>
+```
+
+> **Note:** On iOS, CoreBluetooth does not expose hardware MAC addresses, so `SCAN_FOUND` and `BLE_READY` emit the peripheral's `identifier.uuidString`, which you can pass directly to `ReleepAojConnect.connect(...)`.
+
 ## Usage
 
 ### Using the Built-in Test Screen

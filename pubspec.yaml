@@ -38,6 +38,8 @@ flutter:
       android:
         package: com.releep.aoj_connect
         pluginClass: ReleepAojConnectPlugin
+      ios:
+        pluginClass: ReleepAojConnectPlugin
 
   # To add assets to your plugin package, add an assets section, like this:
   # assets:
