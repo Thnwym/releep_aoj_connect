@@ -1,6 +1,6 @@
 Pod::Spec.new do |s|
   s.name             = 'releep_aoj_connect'
-  s.version          = '0.0.2'
+  s.version          = '0.0.3'
   s.summary          = 'A Flutter plugin for connecting to Viatom/Lepu AOJ-20A thermometer devices via BLE.'
   s.description      = <<-DESC
 A Flutter plugin for connecting to Viatom/Lepu AOJ-20A thermometer devices via Bluetooth Low Energy (BLE).
