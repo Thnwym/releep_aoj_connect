@@ -4,6 +4,7 @@ import UIKit
 
 public class ReleepAojConnectPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
     private static let modelAoj20a = 18
+    private static let connectTimeoutSeconds: TimeInterval = 10.0
     private static let serviceUUID = CBUUID(string: "0000FFE0-0000-1000-8000-00805F9B34FB")
     private static let notifyCharUUID = CBUUID(string: "0000FFE1-0000-1000-8000-00805F9B34FB")
     private static let writeCharUUID = CBUUID(string: "0000FFE2-0000-1000-8000-00805F9B34FB")
@@ -17,7 +18,8 @@ public class ReleepAojConnectPlugin: NSObject, FlutterPlugin, FlutterStreamHandl
 
     private var shouldStartScanWhenReady = false
     private var pendingConnectUUID: String?
-    private var rxBuffer = Data()
+    private var connectTimeoutWorkItem: DispatchWorkItem?
+    private var rxBuffer: [UInt8] = []
     private var historyTemps: [Float] = []
 
     public static func register(with registrar: FlutterPluginRegistrar) {
@@ -52,16 +54,29 @@ public class ReleepAojConnectPlugin: NSObject, FlutterPlugin, FlutterStreamHandl
     public func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
         switch call.method {
         case "startScan":
-            ensureCentralManager()
+            let central = ensureCentralManager()
             scannedDevices.removeAll()
             pendingConnectUUID = nil
-            if centralManager?.state == .poweredOn {
+
+            switch central.state {
+            case .poweredOn:
                 shouldStartScanWhenReady = false
                 startBleScan()
-            } else {
+                result(true)
+            case .unknown, .resetting:
                 shouldStartScanWhenReady = true
+                result(true)
+            case .poweredOff, .unauthorized, .unsupported:
+                shouldStartScanWhenReady = false
+                let message = bleUnavailableMessage(for: central.state)
+                emitError(code: "BLE_UNAVAILABLE", message: message)
+                result(FlutterError(code: "BLE_UNAVAILABLE", message: message, details: nil))
+            @unknown default:
+                shouldStartScanWhenReady = false
+                let message = "Bluetooth is unavailable."
+                emitError(code: "BLE_UNAVAILABLE", message: message)
+                result(FlutterError(code: "BLE_UNAVAILABLE", message: message, details: nil))
             }
-            result(true)
 
         case "stopScan":
             shouldStartScanWhenReady = false
@@ -69,9 +84,9 @@ public class ReleepAojConnectPlugin: NSObject, FlutterPlugin, FlutterStreamHandl
             result(true)
 
         case "connect":
-            ensureCentralManager()
+            let central = ensureCentralManager()
             shouldStartScanWhenReady = false
-            centralManager?.stopScan()
+            central.stopScan()
 
             let args = call.arguments as? [String: Any]
             guard let mac = args?["mac"] as? String, !mac.isEmpty else {
@@ -79,15 +94,31 @@ public class ReleepAojConnectPlugin: NSObject, FlutterPlugin, FlutterStreamHandl
                 return
             }
 
-            if centralManager?.state == .poweredOn {
-                connectToDevice(identifier: mac)
-            } else {
+            switch central.state {
+            case .poweredOn:
+                let started = connectToDevice(identifier: mac)
+                if !started {
+                    emitError(code: "DEVICE_NOT_FOUND", message: "Peripheral not found for identifier: \(mac)")
+                }
+                result(started)
+            case .unknown, .resetting:
                 pendingConnectUUID = mac
+                result(true)
+            case .poweredOff, .unauthorized, .unsupported:
+                pendingConnectUUID = nil
+                let message = bleUnavailableMessage(for: central.state)
+                emitError(code: "BLE_UNAVAILABLE", message: message)
+                result(FlutterError(code: "BLE_UNAVAILABLE", message: message, details: nil))
+            @unknown default:
+                pendingConnectUUID = nil
+                let message = "Bluetooth is unavailable."
+                emitError(code: "BLE_UNAVAILABLE", message: message)
+                result(FlutterError(code: "BLE_UNAVAILABLE", message: message, details: nil))
             }
-            result(true)
 
         case "disconnect":
             pendingConnectUUID = nil
+            cancelConnectTimeout()
             if let peripheral = connectedPeripheral {
                 centralManager?.cancelPeripheralConnection(peripheral)
             }
@@ -109,9 +140,26 @@ public class ReleepAojConnectPlugin: NSObject, FlutterPlugin, FlutterStreamHandl
 
     // MARK: - CoreBluetooth Helpers
 
-    private func ensureCentralManager() {
-        if centralManager == nil {
-            centralManager = CBCentralManager(delegate: self, queue: nil)
+    @discardableResult
+    private func ensureCentralManager() -> CBCentralManager {
+        if let existing = centralManager {
+            return existing
+        }
+        let created = CBCentralManager(delegate: self, queue: nil)
+        centralManager = created
+        return created
+    }
+
+    private func bleUnavailableMessage(for state: CBManagerState) -> String {
+        switch state {
+        case .poweredOff:
+            return "Bluetooth is turned off."
+        case .unauthorized:
+            return "Bluetooth permission is not granted."
+        case .unsupported:
+            return "Bluetooth Low Energy is not supported on this device."
+        default:
+            return "Bluetooth is unavailable."
         }
     }
 
@@ -122,27 +170,49 @@ public class ReleepAojConnectPlugin: NSObject, FlutterPlugin, FlutterStreamHandl
         )
     }
 
-    private func connectToDevice(identifier: String) {
+    @discardableResult
+    private func connectToDevice(identifier: String) -> Bool {
         var target = scannedDevices[identifier]
         if target == nil, let uuid = UUID(uuidString: identifier) {
             target = centralManager?.retrievePeripherals(withIdentifiers: [uuid]).first
         }
 
         guard let peripheral = target else {
-            return
+            return false
         }
 
         if let existing = connectedPeripheral, existing.identifier != peripheral.identifier {
             centralManager?.cancelPeripheralConnection(existing)
         }
 
+        cancelConnectTimeout()
         rxBuffer.removeAll()
         historyTemps.removeAll()
         writeCharacteristic = nil
         notifyCharacteristic = nil
         connectedPeripheral = peripheral
         peripheral.delegate = self
+
+        let timeoutItem = DispatchWorkItem { [weak self] in
+            guard let self = self, self.connectedPeripheral?.identifier == peripheral.identifier else {
+                return
+            }
+            self.centralManager?.cancelPeripheralConnection(peripheral)
+            self.connectedPeripheral = nil
+            self.writeCharacteristic = nil
+            self.notifyCharacteristic = nil
+            self.emitEvent("BLE_DISCONNECTED|connect_timeout")
+        }
+        connectTimeoutWorkItem = timeoutItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.connectTimeoutSeconds, execute: timeoutItem)
+
         centralManager?.connect(peripheral, options: nil)
+        return true
+    }
+
+    private func cancelConnectTimeout() {
+        connectTimeoutWorkItem?.cancel()
+        connectTimeoutWorkItem = nil
     }
 
     private func writeCommand(_ data: Data) {
@@ -214,7 +284,8 @@ public class ReleepAojConnectPlugin: NSObject, FlutterPlugin, FlutterStreamHandl
             }
 
             let cmd = rxBuffer[2]
-            var payloadLen = Int(rxBuffer[3])
+            let rawLen = Int(rxBuffer[3])
+            var payloadLen = rawLen
             if cmd == 0xC1 {
                 payloadLen = 3
             } else if cmd == 0xCE {
@@ -226,11 +297,11 @@ public class ReleepAojConnectPlugin: NSObject, FlutterPlugin, FlutterStreamHandl
                 return
             }
 
-            let packet = [UInt8](rxBuffer.prefix(totalLen))
+            let packet = Array(rxBuffer.prefix(totalLen))
             let expectedChecksum = computeChecksum(Array(packet.dropLast()))
             if packet[totalLen - 1] == expectedChecksum {
                 let payload = Array(packet[4..<(4 + payloadLen)])
-                handlePacket(cmd: cmd, rawLen: Int(rxBuffer[3]), payload: payload)
+                handlePacket(cmd: cmd, rawLen: rawLen, payload: payload)
                 rxBuffer.removeFirst(totalLen)
             } else {
                 rxBuffer.removeFirst(1)
@@ -291,14 +362,26 @@ public class ReleepAojConnectPlugin: NSObject, FlutterPlugin, FlutterStreamHandl
 
 extension ReleepAojConnectPlugin: CBCentralManagerDelegate {
     public func centralManagerDidUpdateState(_ central: CBCentralManager) {
-        guard central.state == .poweredOn else { return }
-        if shouldStartScanWhenReady {
-            shouldStartScanWhenReady = false
-            startBleScan()
-        }
-        if let pendingUUID = pendingConnectUUID {
-            pendingConnectUUID = nil
-            connectToDevice(identifier: pendingUUID)
+        switch central.state {
+        case .poweredOn:
+            if shouldStartScanWhenReady {
+                shouldStartScanWhenReady = false
+                startBleScan()
+            }
+            if let pendingUUID = pendingConnectUUID {
+                pendingConnectUUID = nil
+                if !connectToDevice(identifier: pendingUUID) {
+                    emitError(code: "DEVICE_NOT_FOUND", message: "Peripheral not found for identifier: \(pendingUUID)")
+                }
+            }
+        case .poweredOff, .unauthorized, .unsupported:
+            if shouldStartScanWhenReady || pendingConnectUUID != nil {
+                shouldStartScanWhenReady = false
+                pendingConnectUUID = nil
+                emitError(code: "BLE_UNAVAILABLE", message: bleUnavailableMessage(for: central.state))
+            }
+        default:
+            break
         }
     }
 
@@ -318,6 +401,7 @@ extension ReleepAojConnectPlugin: CBCentralManagerDelegate {
     }
 
     public func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        cancelConnectTimeout()
         peripheral.discoverServices([Self.serviceUUID])
     }
 
@@ -326,6 +410,7 @@ extension ReleepAojConnectPlugin: CBCentralManagerDelegate {
         didFailToConnect peripheral: CBPeripheral,
         error: Error?
     ) {
+        cancelConnectTimeout()
         if connectedPeripheral?.identifier == peripheral.identifier {
             connectedPeripheral = nil
         }
@@ -337,6 +422,7 @@ extension ReleepAojConnectPlugin: CBCentralManagerDelegate {
         didDisconnectPeripheral peripheral: CBPeripheral,
         error: Error?
     ) {
+        cancelConnectTimeout()
         if connectedPeripheral?.identifier == peripheral.identifier {
             connectedPeripheral = nil
             writeCharacteristic = nil
@@ -400,7 +486,7 @@ extension ReleepAojConnectPlugin: CBPeripheralDelegate {
         guard error == nil, characteristic.uuid == Self.notifyCharUUID, let data = characteristic.value else {
             return
         }
-        rxBuffer.append(data)
+        rxBuffer.append(contentsOf: data)
         processRxBuffer()
     }
 }
